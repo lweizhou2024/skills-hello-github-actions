@@ -1,45 +1,48 @@
 function TRout = closeCurvedBlockSTL(curvedStl, outStl, yBack, unitscale, mergeTol)
-%CLOSECURVEDBLOCKSTL Close a finely meshed curved -Y face with five coarse planes.
+%CLOSECURVEDBLOCKSTL Close a finely meshed curved +Y (top) face with five coarse planes.
 %
 % Assumptions
 % ----------
 % 1. curvedStl contains ONLY the curved face.
-% 2. The curved face replaces the negative-Y face of an otherwise
+% 2. The curved face is the positive-Y (top) face of an otherwise
 %    axis-aligned rectangular block.
 % 3. Its boundary lies on:
 %       x = xMin, x = xMax, z = zMin, z = zMax
-% 4. The opposite flat face is y = yBack, with yBack greater than all
-%    Y coordinates on the curved surface.
+% 4. The opposite flat face is y = yBack, with yBack LESS than all
+%    Y coordinates on the curved surface (after unit scaling).
 %
 % Usage
 % -----
 % TR = closeCurvedBlockSTL("curved_face.stl", ...
 %                          "closed_block.stl", ...
-%                          25.0, 1e-7);
+%                          -25.0, 1e-7);
+%
+% NOTE: yBack is in the SAME units as the scaled vertices (i.e. after
+% multiplication by unitscale).
 %
 % The four side faces use only:
 %   - the existing fine boundary vertices of the curved face, and
 %   - the four corners on y = yBack.
-% No transition rows or extra near-boundary vertices are created.
 
     arguments
         curvedStl (1,1) string
         outStl    (1,1) string
         yBack     (1,1) double
-        unitscale (1,1) double =1000/25.4
+        unitscale (1,1) double = 1000/25.4
         mergeTol  (1,1) double = 1e-7
     end
 
     %% Read the fine curved surface
     TRc = stlread(curvedStl);
     Vc = TRc.Points*unitscale;
+    Fc = TRc.ConnectivityList;
 
-     Fc = TRc.ConnectivityList;
-    if yBack <= max(Vc(:,2)) + mergeTol
-        error("yBack must be greater than every Y coordinate on the curved face.");
+    if yBack >= min(Vc(:,2)) - mergeTol
+        error("yBack must be less than every Y coordinate on the curved face.");
     end
 
-    Fc = orientTriangles(Vc,Fc,[0 -1 0]);
+    % Curved face is the TOP face: outward normal is +Y
+    Fc = orientTriangles(Vc,Fc,[0 1 0]);
 
     %% Extract and order the one free-boundary loop
     Efree = freeBoundary(triangulation(Fc,Vc));
@@ -73,7 +76,7 @@ function TRout = closeCurvedBlockSTL(curvedStl, outStl, yBack, unitscale, mergeT
     [Vf,Ff] = makeSideFromChain(Vc,chains.zMax,yBack,3,[0 0  1]);
     [Vall,Fall] = appendMesh(Vall,Fall,Vf,Ff);
 
-    %% Back face: use the four actual chain corner coordinates
+    %% Back (bottom) face: outward normal is -Y
     xMin = min(Ploop(:,1));
     xMax = max(Ploop(:,1));
     zMin = min(Ploop(:,3));
@@ -84,7 +87,7 @@ function TRout = closeCurvedBlockSTL(curvedStl, outStl, yBack, unitscale, mergeT
              xMax yBack zMax;
              xMin yBack zMax];
 
-    Fback = orientTriangles(Vback,[1 2 3; 1 3 4],[0 1 0]);
+    Fback = orientTriangles(Vback,[1 2 3; 1 3 4],[0 -1 0]);
     [Vall,Fall] = appendMesh(Vall,Fall,Vback,Fback);
 
     %% Merge coincident vertices
@@ -144,9 +147,6 @@ end
 
 
 function chains = splitLoopAtXZCorners(V,loop)
-% Find four rectangle corners in normalized X-Z projection, then split the
-% ordered loop at those indices. No coordinate-equality mask is used.
-
     P = V(loop,:);
     x = P(:,1);
     z = P(:,3);
@@ -177,7 +177,6 @@ function chains = splitLoopAtXZCorners(V,loop)
                "or its X-Z outline may not be rectangular."]);
     end
 
-    % Split loop into four cyclic paths between consecutive corner indices.
     idxSorted = sort(idx);
     C = cell(4,1);
     n = numel(loop);
@@ -194,7 +193,6 @@ function chains = splitLoopAtXZCorners(V,loop)
         C{k} = loop(pos(:));
     end
 
-    % Classify each whole chain by which X-Z coordinate varies least.
     meanX = zeros(4,1); meanZ = zeros(4,1);
     rangeX = zeros(4,1); rangeZ = zeros(4,1);
 
@@ -209,12 +207,11 @@ function chains = splitLoopAtXZCorners(V,loop)
     xCandidates = find(rangeX <= rangeZ);
     zCandidates = find(rangeZ < rangeX);
 
-    % Normally exactly two of each. Fall back to relative scores if needed.
     if numel(xCandidates) ~= 2 || numel(zCandidates) ~= 2
         score = rangeX-rangeZ;
         [~,ord] = sort(score);
-        xCandidates = ord(1:2);      % X varies less
-        zCandidates = ord(3:4);      % Z varies less
+        xCandidates = ord(1:2);
+        zCandidates = ord(3:4);
     end
 
     [~,a] = min(meanX(xCandidates));
@@ -235,12 +232,8 @@ end
 
 
 function [Vface,Fface] = makeSideFromChain(V,chainIds,yBack,constantAxis,normal)
-% Form a planar polygon from one COMPLETE curved-face boundary chain and
-% the two matching back corners, then triangulate it with constrained edges.
-
     chain = V(chainIds,:);
 
-    % Remove only exact/nearly exact consecutive duplicates.
     s = max(max(abs(chain),[],"all"),1);
     keep = [true; vecnorm(diff(chain,1,1),2,2) > 20*eps(s)];
     chain = chain(keep,:);
@@ -249,13 +242,10 @@ function [Vface,Fface] = makeSideFromChain(V,chainIds,yBack,constantAxis,normal)
         error("A side chain has fewer than two distinct points.");
     end
 
-    % Snap only the nominal constant coordinate to its mean. Y remains free.
     if constantAxis == 1
         chain(:,1) = mean(chain(:,1));
-        uv = chain(:,[2 3]);          % Y-Z plane
     elseif constantAxis == 3
         chain(:,3) = mean(chain(:,3));
-        uv = chain(:,[1 2]);          % X-Y plane
     else
         error("constantAxis must be 1 or 3.");
     end
@@ -271,7 +261,6 @@ function [Vface,Fface] = makeSideFromChain(V,chainIds,yBack,constantAxis,normal)
         poly2 = poly3(:,[1 2]);
     end
 
-    % Ensure the polygon is not self-intersecting because of chain direction.
     if polygonSignedArea(poly2) < 0
         poly3 = flipud(poly3);
         poly2 = flipud(poly2);
@@ -288,8 +277,6 @@ function [Vface,Fface] = makeSideFromChain(V,chainIds,yBack,constantAxis,normal)
     [in,on] = inpolygon(ctr(:,1),ctr(:,2),poly2(:,1),poly2(:,2));
     F2 = Fcand(in|on,:);
 
-    % DT should use exactly the supplied polygon vertices; guard against any
-    % unexpected extra points by mapping from the 2-D plane back to 3-D.
     Vface = zeros(size(Pcand,1),3);
     if constantAxis == 1
         Vface(:,1) = mean(chain(:,1));
